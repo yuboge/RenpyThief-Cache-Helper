@@ -1,0 +1,14 @@
+# Build artifacts
+app/
+build/
+dist/
+release/
+*.spec
+__pycache__/
+*.pyc
+
+# User runtime data & logs (never commit personal translations/logs)
+data/
+
+# Generated shortcuts
+*.lnk
