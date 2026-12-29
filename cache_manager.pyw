@@ -24,8 +24,7 @@ import cache_proxy  # noqa: E402
 
 def renpy_running():
     # 仅关联汉化工具主进程（兼容原版备份名 RenpyThief_Original.exe），与游戏进程无关
-    procs = cache_proxy.enum_processes()
-    return any(n in ('renpythief.exe', 'renpythief_original.exe') for _, n, _ in procs)
+    return cache_proxy.is_renpy_running()
 
 
 class App(tk.Tk):
@@ -172,6 +171,7 @@ class App(tk.Tk):
 
     def on_close(self):
         # 退出前统一做收尾：同步离线译文、补建/重建快捷方式、导出 TXT
+        self.worker_stop.set()
         for label, fn in (
             ("同步离线翻译文件", cache_proxy.sync_offline_translations),
             ("维护快捷方式", cache_proxy.ensure_cache_shortcuts),

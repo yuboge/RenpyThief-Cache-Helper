@@ -128,6 +128,26 @@ def find_renpy_thief_dirs():
         cur = parent
     return found
 
+def is_renpy_running():
+    """轻量判断 RenpyThief.exe 是否在运行：只遍历进程名，找到即返回，不查进程完整路径"""
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == -1 or snap == 0xFFFFFFFFFFFFFFFF:
+        return False
+    pe = PROCESSENTRY32W()
+    pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+    try:
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            if pe.szExeFile.lower() in ("renpythief.exe", "renpythief_original.exe"):
+                return True
+            ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
+    except Exception:
+        pass
+    finally:
+        kernel32.CloseHandle(snap)
+    return False
+
 def find_active_game_dirs():
     """通用识别当前正在运行的、已被 RenpyThief 注入的游戏目录（全游戏通用）"""
     dirs = []
@@ -196,6 +216,29 @@ def save_translation(src, dst, origin="proxy"):
                      (src, dst, origin, now))
         conn.execute("INSERT OR REPLACE INTO preferred(src, dst) VALUES (?,?)", (src, dst))
         conn.commit()
+
+def save_translations_bulk(pairs, origin="xunity_file"):
+    """批量保存（仅写入新增/变化的条目），返回实际变更条数"""
+    cleaned = {}
+    for src, dst in pairs:
+        src = src.strip() if isinstance(src, str) else ""
+        dst = dst.strip() if isinstance(dst, str) else ""
+        if src and dst and src != dst:
+            cleaned[src] = dst
+    if not cleaned:
+        return 0
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _db_lock, sqlite3.connect(DB_PATH, timeout=15) as conn:
+        existing = dict(conn.execute("SELECT src, dst FROM preferred").fetchall())
+        changed = [(s, d) for s, d in cleaned.items() if existing.get(s) != d]
+        if not changed:
+            return 0
+        conn.executemany(
+            "INSERT OR IGNORE INTO translations(src, dst, source, updated_at) VALUES (?,?,?,?)",
+            [(s, d, origin, now) for s, d in changed])
+        conn.executemany("INSERT OR REPLACE INTO preferred(src, dst) VALUES (?,?)", changed)
+        conn.commit()
+    return len(changed)
 
 def refresh_cache_count():
     with _db_lock, sqlite3.connect(DB_PATH, timeout=15) as conn:
@@ -350,6 +393,16 @@ def patch_config_ini(target_url, dirs=None):
                 text = f.read()
         except Exception:
             continue
+        # 覆盖 Url 之前先捕获 RenpyThief 写入的真实上游端口，避免竞态丢失
+        m = re.search(r'^\s*Url\s*=\s*(https?://127\.0\.0\.1:(\d+))', text, re.M | re.I)
+        if m:
+            port = int(m.group(2))
+            if port != PROXY_PORT and port != 18991:
+                with _state_lock:
+                    if not STATE["upstream_port"]:
+                        STATE["upstream_port"] = port
+                        STATE["upstream_base"] = m.group(1)
+                        log("从配置捕获到上游 AI 端口: %s" % m.group(1))
         orig = text
         lines = text.splitlines()
         section = ""
@@ -448,15 +501,15 @@ def absorb_cache_file_once(dirs=None):
             sig = (st.st_mtime, st.st_size)
             if _last_file_sigs.get(cache_txt) == sig:
                 continue
-            added = 0
+            pairs = []
             with open(cache_txt, "r", encoding="utf-8-sig", errors="replace") as f:
                 for line in f:
                     parsed = parse_xunity_line(line)
                     if parsed:
                         src, dst = parsed
                         if src and dst and src != dst:
-                            save_translation(src, dst, origin="xunity_file")
-                            added += 1
+                            pairs.append((src, dst))
+            added = save_translations_bulk(pairs, origin="xunity_file")
             _last_file_sigs[cache_txt] = sig
             if added:
                 log("从游戏 (%s) 吸收译文 %d 条" % (os.path.basename(gdir), added))
