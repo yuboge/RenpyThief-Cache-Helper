@@ -733,6 +733,7 @@ init_db()
 # ---------- 自动在被注入游戏目录生成“缓存版一键汉化.lnk”（与官方启动器区分） ----------
 
 GAME_LNK_NAME = "缓存版一键汉化.lnk"
+SHORTCUT_STATE_PATH = os.path.join(DATA_DIR, "shortcut_state.json")
 
 class _GUID(ctypes.Structure):
     _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
@@ -817,7 +818,7 @@ def ensure_cache_shortcuts():
     launcher = _find_launcher_exe()
     if not os.path.exists(launcher):
         return []
-    candidate_dirs = set()
+    candidate_dirs = set(collect_unity_game_dirs())
     for gdir in find_active_game_dirs():
         candidate_dirs.add(gdir)
     # 额外兜底：settings.ini 的 lastInjectPath 即便游戏当前没运行也可以补上
@@ -833,13 +834,21 @@ def ensure_cache_shortcuts():
             except Exception:
                 pass
 
+    state = {}
+    try:
+        if os.path.exists(SHORTCUT_STATE_PATH):
+            with open(SHORTCUT_STATE_PATH, "r", encoding="utf-8") as f:
+                state = json.load(f)
+    except Exception:
+        state = {}
+    state_changed = False
     created = []
     for gdir in candidate_dirs:
         ini = os.path.join(gdir, "BepInEx", "config", "AutoTranslatorConfig.ini")
         if not os.path.exists(ini):
             continue
         lnk = os.path.join(gdir, GAME_LNK_NAME)
-        if os.path.exists(lnk):
+        if os.path.exists(lnk) and state.get(lnk) == 2:
             continue
         gexe = _locate_game_exe_in_dir(gdir)
         if not gexe or not os.path.exists(gexe):
@@ -847,12 +856,20 @@ def ensure_cache_shortcuts():
         # 若游戏目录里已有官方启动器，要求目标不冲突：本快捷方式扩展名为 .lnk，与官方 .exe 天然区分
         args = '"%s"' % gexe
         workdir = os.path.dirname(launcher)
-        icon = gexe + ",0"
+        icon = gexe  # SetIconLocation 的路径参数不能带 ",0"，图标索引单独传 0
         desc = "通过翻译缓存助手一键汉化（复用本地词库，不重复消耗额度；与官方启动器并存互不冲突）"
         try:
             _create_shortcut_com(lnk, launcher, args, workdir, icon, desc)
+            state[lnk] = 2
+            state_changed = True
             log("已在游戏目录自动生成缓存快捷方式: %s" % lnk)
             created.append(lnk)
         except Exception as e:
             log("创建缓存快捷方式失败 (%s): %r" % (gdir, e))
+    if state_changed:
+        try:
+            with open(SHORTCUT_STATE_PATH, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
     return created

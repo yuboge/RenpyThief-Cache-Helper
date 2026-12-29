@@ -87,8 +87,8 @@ class App(tk.Tk):
             "3. 已缓存句子命中本地词库直接返回中文，不消耗每日免费额度；\n"
             "   未见过的新句子通过 RenpyThief 的 4090 AI 翻译并自动永久存入词库。\n\n"
             "4. 被注入过的游戏目录会自动生成【缓存版一键汉化.lnk】，下次直接双击即可。\n\n"
-            "5. 词库有新增译文时会自动同步到各 Unity 游戏的 XUnity 离线翻译文件，\n"
-            "   之后不启动汉化工具、直接启动游戏 exe 也能离线显示中文。\n\n"
+            "5. 汉化工具退出时会在关闭前自动把最新词库同步到各 Unity 游戏的 XUnity\n"
+            "   离线翻译文件；之后不启动汉化工具、直接启动游戏 exe 也能离线显示中文。\n\n"
             "6. 关闭本窗口右上角 X 也会立即停止服务并退出。"
         )
         tk.Label(help_box, text=txt, justify="left", font=("Microsoft YaHei", 9), bg="white", fg="#333", anchor="nw").pack(fill="both", expand=True)
@@ -134,7 +134,6 @@ class App(tk.Tk):
     def _embedded_worker(self):
         last_export = time.time()
         last_lnk_check = 0.0
-        last_offline_sync = 0.0
         while not self.worker_stop.is_set():
             try:
                 cache_proxy.capture_upstream_from_ini()
@@ -142,12 +141,6 @@ class App(tk.Tk):
                 if self.auto_guard:
                     cache_proxy.patch_config_ini("http://127.0.0.1:%d" % cache_proxy.PROXY_PORT)
                 cache_proxy.refresh_cache_count()
-                if time.time() - last_offline_sync > 3:
-                    try:
-                        cache_proxy.sync_offline_translations()
-                    except Exception as e:
-                        cache_proxy.log("同步离线翻译文件异常: %r" % e)
-                    last_offline_sync = time.time()
                 if time.time() - last_lnk_check > 5:
                     try:
                         cache_proxy.ensure_cache_shortcuts()
@@ -172,6 +165,11 @@ class App(tk.Tk):
             self.httpd = None
 
     def on_close(self):
+        # 退出前统一把词库同步到离线翻译文件，避免运行中与游戏/汉化工具写同一文件冲突
+        try:
+            cache_proxy.sync_offline_translations()
+        except Exception as e:
+            cache_proxy.log("退出前同步离线翻译文件异常: %r" % e)
         self.stop_service()
         try:
             self.destroy()
@@ -220,6 +218,12 @@ class App(tk.Tk):
             self._missing_count = 0
         else:
             self._missing_count += 1
+            if self._missing_count == 1:
+                # 汉化工具刚退出：利用关闭前缓冲时间做最终离线同步（内容无变化不会重复写盘）
+                try:
+                    cache_proxy.sync_offline_translations()
+                except Exception as e:
+                    cache_proxy.log("退出缓冲期同步离线翻译文件异常: %r" % e)
             if self._missing_count >= 3:  # 约 6 秒未检测到主进程即自动关闭
                 cache_proxy.log("RenpyThief.exe 已退出，缓存助手自动关闭。")
                 self.on_close()
