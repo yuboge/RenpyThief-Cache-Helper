@@ -63,6 +63,8 @@ class App(tk.Tk):
         self.lbl_stats.pack(fill="x", pady=2)
         self.lbl_hit = tk.Label(box, text="", font=("Microsoft YaHei", 10), bg="white", anchor="w")
         self.lbl_hit.pack(fill="x", pady=2)
+        self.lbl_offline = tk.Label(box, text="", font=("Microsoft YaHei", 10), bg="white", anchor="w")
+        self.lbl_offline.pack(fill="x", pady=2)
 
         btns = tk.Frame(self, bg="#f7f8fa")
         btns.pack(fill="x", padx=14, pady=6)
@@ -72,6 +74,8 @@ class App(tk.Tk):
                   command=self.import_txt).pack(side="left", padx=5)
         tk.Button(btns, text="打开词库文件夹", width=18, font=("Microsoft YaHei", 10),
                   command=lambda: os.startfile(DATA_DIR)).pack(side="left", padx=5)
+        tk.Button(btns, text="同步离线翻译", width=14, bg="#16a34a", fg="white", font=("Microsoft YaHei", 10),
+                  command=self.sync_offline_now).pack(side="left", padx=5)
         tk.Button(btns, text="停止并退出", bg="#dc2626", fg="white", width=14, font=("Microsoft YaHei", 10),
                   command=self.on_close).pack(side="right", padx=5)
 
@@ -83,7 +87,9 @@ class App(tk.Tk):
             "3. 已缓存句子命中本地词库直接返回中文，不消耗每日免费额度；\n"
             "   未见过的新句子通过 RenpyThief 的 4090 AI 翻译并自动永久存入词库。\n\n"
             "4. 被注入过的游戏目录会自动生成【缓存版一键汉化.lnk】，下次直接双击即可。\n\n"
-            "5. 关闭本窗口右上角 X 也会立即停止服务并退出。"
+            "5. 词库有新增译文时会自动同步到各 Unity 游戏的 XUnity 离线翻译文件，\n"
+            "   之后不启动汉化工具、直接启动游戏 exe 也能离线显示中文。\n\n"
+            "6. 关闭本窗口右上角 X 也会立即停止服务并退出。"
         )
         tk.Label(help_box, text=txt, justify="left", font=("Microsoft YaHei", 9), bg="white", fg="#333", anchor="nw").pack(fill="both", expand=True)
 
@@ -128,6 +134,7 @@ class App(tk.Tk):
     def _embedded_worker(self):
         last_export = time.time()
         last_lnk_check = 0.0
+        last_offline_sync = 0.0
         while not self.worker_stop.is_set():
             try:
                 cache_proxy.capture_upstream_from_ini()
@@ -135,6 +142,12 @@ class App(tk.Tk):
                 if self.auto_guard:
                     cache_proxy.patch_config_ini("http://127.0.0.1:%d" % cache_proxy.PROXY_PORT)
                 cache_proxy.refresh_cache_count()
+                if time.time() - last_offline_sync > 3:
+                    try:
+                        cache_proxy.sync_offline_translations()
+                    except Exception as e:
+                        cache_proxy.log("同步离线翻译文件异常: %r" % e)
+                    last_offline_sync = time.time()
                 if time.time() - last_lnk_check > 5:
                     try:
                         cache_proxy.ensure_cache_shortcuts()
@@ -184,6 +197,13 @@ class App(tk.Tk):
         cache_proxy.export_txt()
         messagebox.showinfo("导入成功", f"成功导入 {count} 条译文！")
 
+    def sync_offline_now(self):
+        paths = cache_proxy.sync_offline_translations()
+        if paths:
+            messagebox.showinfo("同步完成", "已同步 %d 个游戏的离线翻译文件：\n%s" % (len(paths), "\n".join(paths)))
+        else:
+            messagebox.showinfo("同步完成", "离线翻译文件已是最新，无需更新。")
+
     def _ui_loop(self):
         if self.httpd is not None:
             self.lbl_status.config(text=f"服务状态：✔ 正在运行 (端口 {cache_proxy.PROXY_PORT}，单进程)", fg="#16a34a")
@@ -191,6 +211,8 @@ class App(tk.Tk):
             self.lbl_upstream.config(text=f"上游 4090 服务：{up}")
             self.lbl_stats.config(text=f"通用词库：{cache_proxy.STATE.get('cached_count', 0)} 条（所有游戏共享）")
             self.lbl_hit.config(text=f"本次运行：命中缓存（免费） {cache_proxy.STATE.get('hits', 0)} 次  |  请求 AI（扣额度） {cache_proxy.STATE.get('misses', 0)} 次")
+            n_targets = cache_proxy.STATE.get('offline_targets', 0)
+            self.lbl_offline.config(text=f"离线翻译同步：已覆盖 {n_targets} 个 Unity 游戏（BepInEx\\Translation\\zh\\Text）")
         self.after(1500, self._ui_loop)
 
     def _watch_loop(self):
