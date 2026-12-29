@@ -132,27 +132,33 @@ class App(tk.Tk):
         cache_proxy.log("内嵌中转站已启动于端口 %d" % cache_proxy.PROXY_PORT)
 
     def _embedded_worker(self):
-        last_export = time.time()
-        last_lnk_check = 0.0
+        cache_proxy.refresh_cache_count()
+        db_sig = self._db_sig()
         while not self.worker_stop.is_set():
             try:
-                cache_proxy.capture_upstream_from_ini()
-                cache_proxy.absorb_cache_file_once()
+                gdirs = cache_proxy.find_active_game_dirs()
+                cache_proxy.capture_upstream_from_ini(gdirs)
+                cache_proxy.absorb_cache_file_once(gdirs)
                 if self.auto_guard:
-                    cache_proxy.patch_config_ini("http://127.0.0.1:%d" % cache_proxy.PROXY_PORT)
-                cache_proxy.refresh_cache_count()
-                if time.time() - last_lnk_check > 5:
-                    try:
-                        cache_proxy.ensure_cache_shortcuts()
-                    except Exception as e:
-                        cache_proxy.log("自动建快捷方式异常: %r" % e)
-                    last_lnk_check = time.time()
-                if time.time() - last_export > 15:
-                    cache_proxy.export_txt()
-                    last_export = time.time()
+                    cache_proxy.patch_config_ini("http://127.0.0.1:%d" % cache_proxy.PROXY_PORT, gdirs)
+                sig = self._db_sig()
+                if sig != db_sig:
+                    cache_proxy.refresh_cache_count()
+                    db_sig = sig
             except Exception as e:
                 cache_proxy.log("守护循环异常: %r" % e)
             time.sleep(0.8)
+
+    @staticmethod
+    def _db_sig():
+        sig = []
+        for p in (cache_proxy.DB_PATH, cache_proxy.DB_PATH + "-wal"):
+            try:
+                st = os.stat(p)
+                sig.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append(None)
+        return tuple(sig)
 
     def stop_service(self):
         self.worker_stop.set()
@@ -165,11 +171,16 @@ class App(tk.Tk):
             self.httpd = None
 
     def on_close(self):
-        # 退出前统一把词库同步到离线翻译文件，避免运行中与游戏/汉化工具写同一文件冲突
-        try:
-            cache_proxy.sync_offline_translations()
-        except Exception as e:
-            cache_proxy.log("退出前同步离线翻译文件异常: %r" % e)
+        # 退出前统一做收尾：同步离线译文、补建/重建快捷方式、导出 TXT
+        for label, fn in (
+            ("同步离线翻译文件", cache_proxy.sync_offline_translations),
+            ("维护快捷方式", cache_proxy.ensure_cache_shortcuts),
+            ("导出 TXT 词库", cache_proxy.export_txt),
+        ):
+            try:
+                fn()
+            except Exception as e:
+                cache_proxy.log("退出前%s异常: %r" % (label, e))
         self.stop_service()
         try:
             self.destroy()
@@ -218,12 +229,6 @@ class App(tk.Tk):
             self._missing_count = 0
         else:
             self._missing_count += 1
-            if self._missing_count == 1:
-                # 汉化工具刚退出：利用关闭前缓冲时间做最终离线同步（内容无变化不会重复写盘）
-                try:
-                    cache_proxy.sync_offline_translations()
-                except Exception as e:
-                    cache_proxy.log("退出缓冲期同步离线翻译文件异常: %r" % e)
             if self._missing_count >= 3:  # 约 6 秒未检测到主进程即自动关闭
                 cache_proxy.log("RenpyThief.exe 已退出，缓存助手自动关闭。")
                 self.on_close()
