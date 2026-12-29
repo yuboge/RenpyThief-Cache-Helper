@@ -465,6 +465,7 @@ def absorb_cache_file_once():
 # ---------- 同步离线翻译文件（XUnity 原生静态翻译文件，可脱离 RenpyThief 离线运行） ----------
 
 KNOWN_UNITY_GAMES_PATH = os.path.join(DATA_DIR, "known_unity_games.json")
+FONT_CRASH_GAMES_PATH = os.path.join(DATA_DIR, "font_crash_games.json")
 _offline_lock = threading.RLock()
 
 def _esc_xunity(s):
@@ -558,12 +559,73 @@ def _get_language_from_config(gdir):
         pass
     return lang
 
+def _load_font_crash_games():
+    try:
+        with open(FONT_CRASH_GAMES_PATH, "r", encoding="utf-8") as f:
+            return set(p for p in json.load(f) if isinstance(p, str))
+    except Exception:
+        return set()
+
+def _save_font_crash_games(items):
+    try:
+        with open(FONT_CRASH_GAMES_PATH, "w", encoding="utf-8") as f:
+            json.dump(sorted(items), f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def _fix_font_override_for_crash_games(dirs):
+    """部分 IL2CPP 游戏上 XUnity 的 OverrideFont 会触发 ChangeFont AccessViolation 崩溃；
+    检测到该崩溃日志后，自动清空该游戏的字体覆盖项（中文仍可正常显示）。"""
+    crash_games = _load_font_crash_games()
+    changed = False
+    for gdir in dirs:
+        ng = os.path.normpath(gdir)
+        errlog = os.path.join(ng, "BepInEx", "ErrorLog.log")
+        if os.path.exists(errlog):
+            try:
+                with open(errlog, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+                if ("ChangeFont" in content or "set_fontSharedMaterial" in content) and ng not in crash_games:
+                    crash_games.add(ng)
+                    changed = True
+                    log("检测到字体覆盖崩溃记录，将清除 OverrideFont: %s" % os.path.basename(ng))
+            except Exception:
+                pass
+    if changed:
+        _save_font_crash_games(crash_games)
+    for gdir in dirs:
+        ng = os.path.normpath(gdir)
+        if ng not in crash_games:
+            continue
+        cfg = os.path.join(ng, "BepInEx", "config", "AutoTranslatorConfig.ini")
+        if not os.path.exists(cfg):
+            continue
+        try:
+            with open(cfg, "r", encoding="utf-8-sig", errors="replace") as f:
+                lines = f.read().splitlines()
+            modified = False
+            for i, line in enumerate(lines):
+                s = line.strip()
+                if s.startswith("OverrideFont=") and s != "OverrideFont=":
+                    lines[i] = "OverrideFont="
+                    modified = True
+                elif s.startswith("OverrideFontTextMeshPro=") and s != "OverrideFontTextMeshPro=":
+                    lines[i] = "OverrideFontTextMeshPro="
+                    modified = True
+            if modified:
+                with open(cfg, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+                log("已清除字体覆盖设置以避免离线启动崩溃 (%s)" % os.path.basename(ng))
+        except Exception:
+            pass
+
 def sync_offline_translations():
     """把词库同步到所有 Unity 游戏目录的 XUnity 离线翻译文件（合并已有手工翻译，内容不变则不写盘）"""
     with _offline_lock:
         dirs = collect_unity_game_dirs()
         if not dirs:
             return []
+        _fix_font_override_for_crash_games(dirs)
         with _db_lock, sqlite3.connect(DB_PATH, timeout=15) as conn:
             rows = conn.execute("SELECT src, dst FROM preferred ORDER BY rowid").fetchall()
         pairs = {}

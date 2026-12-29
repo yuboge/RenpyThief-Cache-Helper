@@ -44,6 +44,10 @@ RenpyThief 的 Unity 注入插件（XUnity AutoTranslator）通过 `CustomTransl
 若不想看到 BepInEx 的黑色控制台窗口，可把 `<游戏目录>\BepInEx\config\BepInEx.cfg` 里的
 `[Logging.Console]` → `Enabled = true` 改成 `false`。
 
+> 若离线启动时出现 `TrueFacials.exe - 系统错误 0xc0000005` 或 `BepInEx\ErrorLog.log` 中出现
+> `AccessViolationException ... ChangeFont / set_fontSharedMaterial`，这是 XUnity 的 OverrideFont 在该游戏上崩溃；
+> 助手会自动检测并清空该游戏 `AutoTranslatorConfig.ini` 中的 `OverrideFont=` 与 `OverrideFontTextMeshPro=`（清空后中文仍正常显示）。
+
 ## 端口冲突说明
 
 默认使用 `18991` 端口（采用 Windows `SO_EXCLUSIVEADDRUSE` 独占绑定，避免双进程绑定同一端口导致假在线）。若 18991 真被其他程序占用，助手会自动顺延到 18992 等空闲端口，并由配置守护自动同步到游戏 `AutoTranslatorConfig.ini`。
